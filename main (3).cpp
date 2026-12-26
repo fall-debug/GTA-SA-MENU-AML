@@ -1,4 +1,4 @@
-#include <mod/amlmod.h>
+ #include <mod/amlmod.h>
 #include <mod/logger.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -9,18 +9,20 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_opengl3.h"
 
-MYMOD(net.falldebug.gtasamenu, FallDebug Mod Menu, 1.1, FallDebug)
+MYMOD(net.falldebug.gtasamenu, FallDebug Mod Menu, 1.0, FallDebug)
 
+// Handle Library Utama GTA SA v2.11.311
 void* hGame = nullptr;
 uintptr_t pGame = 0;
 
+// Status Fitur Mod Menu
 static bool g_MenuOpen = false;
 static bool g_GodMode = false;
 static bool g_NeverWanted = false;
 static bool g_InfiniteAmmo = false;
 static int  g_SelectedVehIndex = 0;
-static int  g_SelectedWeaponSet = 0;
 
+// Daftar Kendaraan Populer (ID Model GTA SA)
 struct VehItem { const char* name; int id; };
 static VehItem g_Vehicles[] = {
     {"Infernus (Sport)", 411},
@@ -32,7 +34,7 @@ static VehItem g_Vehicles[] = {
     {"Rhino (Tank)", 432},
     {"Monster Truck", 444},
     {"BMX (Sepeda)", 481},
-    {"Jetpack (Spawn)", -1}
+    {"Maverick (Helikopter)", 487}
 };
 
 // Pointer Fungsi Asli Game (Resolved via Symbol ARM64)
@@ -40,29 +42,26 @@ typedef void* (*FindPlayerPed_t)(int playerId);
 typedef void  (*CheatFunc_t)();
 typedef void  (*VehicleCheat_t)(int modelId);
 typedef void  (*SetWantedLevel_t)(void* wantedPtr, int level);
-typedef void  (*PassMission_t)();
 
 FindPlayerPed_t  fnFindPlayerPed         = nullptr;
 CheatFunc_t      fnHealthArmorMoneyCheat = nullptr;
 CheatFunc_t      fnWeaponCheat1          = nullptr;
 CheatFunc_t      fnWeaponCheat2          = nullptr;
 CheatFunc_t      fnWeaponCheat3          = nullptr;
-CheatFunc_t      fnJetpackCheat          = nullptr;
 CheatFunc_t      fnParachuteCheat        = nullptr;
-CheatFunc_t      fnSuicideCheat          = nullptr;
+CheatFunc_t      fnJetpackCheat          = nullptr;
 CheatFunc_t      fnBlowUpCarsCheat       = nullptr;
-CheatFunc_t      fnMidnightCheat         = nullptr;
-CheatFunc_t      fnSunnyWeatherCheat     = nullptr;
-CheatFunc_t      fnRainyWeatherCheat     = nullptr;
 CheatFunc_t      fnMuscleCheat           = nullptr;
 CheatFunc_t      fnFatCheat              = nullptr;
 CheatFunc_t      fnSkinnyCheat           = nullptr;
-CheatFunc_t      fnWantedUpCheat         = nullptr;
-CheatFunc_t      fnWantedDownCheat       = nullptr;
-CheatFunc_t      fnInfiniteAmmoCheat     = nullptr;
+CheatFunc_t      fnMidnightCheat         = nullptr;
+CheatFunc_t      fnSunnyWeatherCheat     = nullptr;
+CheatFunc_t      fnRainyWeatherCheat     = nullptr;
+CheatFunc_t      fnWantedLevelUpCheat    = nullptr;
+CheatFunc_t      fnWantedLevelDownCheat  = nullptr;
+CheatFunc_t      fnPassMissionCheat      = nullptr;
 VehicleCheat_t   fnVehicleCheat          = nullptr;
 SetWantedLevel_t fnSetWantedLevel        = nullptr;
-PassMission_t    fnSkipMission           = nullptr;
 
 template<typename T>
 T ResolveGameSym(const char* sym) {
@@ -71,8 +70,45 @@ T ResolveGameSym(const char* sym) {
 }
 
 // ==========================================
-// 1. HOOK INPUT SENTUH ANDROID UNTUK IMGUI
+// LOGIKA CHEAT & FITUR DALAM GAME
 // ==========================================
+void ApplyGameCheats() {
+    if (!fnFindPlayerPed) return;
+    void* playerPed = fnFindPlayerPed(0);
+    if (!playerPed) return;
+
+    uint8_t* pedBytes = reinterpret_cast<uint8_t*>(playerPed);
+
+    // God Mode: Kunci flag invulnerable peluru/api/ledakan/tabrakan
+    if (g_GodMode) {
+        uint32_t* physFlags = reinterpret_cast<uint32_t*>(pedBytes + 0x40);
+        *physFlags |= (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6);
+    }
+
+    // Never Wanted: Reset bintang polisi ke 0 terus-menerus
+    if (g_NeverWanted && fnSetWantedLevel) {
+        void* wantedObj = ResolveGameSym<void*>("_ZN11CPlayerData8m_WantedE");
+        if (wantedObj) {
+            fnSetWantedLevel(wantedObj, 0);
+        }
+    }
+
+    // Infinite Ammo: Set flag infinite ammo pada CPed
+    if (g_InfiniteAmmo) {
+        uint8_t* infiniteAmmoFlag = ResolveGameSym<uint8_t*>("_ZN6CCheat18bInfiniteAmmoCheatE");
+        if (infiniteAmmoFlag) {
+            *infiniteAmmoFlag = 1;
+        }
+    }
+}
+
+static bool g_ImGuiInitialized = false;
+
+// ==========================================
+// NAMESPACE HOOKS (MENCEGAH BENTROK NAMA SIMBOL)
+// ==========================================
+namespace Hooks {
+
 DECL_HOOK(int32_t, AInputQueue_getEvent, AInputQueue* queue, AInputEvent** outEvent) {
     int32_t res = AInputQueue_getEvent(queue, outEvent);
     if (res >= 0 && outEvent && *outEvent && ImGui::GetCurrentContext()) {
@@ -97,51 +133,6 @@ DECL_HOOK(int32_t, AInputQueue_getEvent, AInputQueue* queue, AInputEvent** outEv
     }
     return res;
 }
-
-// ==========================================
-// 2. LOGIKA CHEAT & FITUR DALAM GAME
-// ==========================================
-void ApplyGameCheats() {
-    if (!fnFindPlayerPed) return;
-    void* playerPed = fnFindPlayerPed(0);
-    if (!playerPed) return;
-
-    if (g_GodMode) {
-        uint8_t* pedBytes = reinterpret_cast<uint8_t*>(playerPed);
-        uint32_t* physFlags = reinterpret_cast<uint32_t*>(pedBytes + 0x40);
-        *physFlags |= (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6);
-    }
-
-    if (g_NeverWanted && fnSetWantedLevel) {
-        void* wantedObj = ResolveGameSym<void*>("_ZN11CPlayerData8m_WantedE");
-        if (wantedObj) {
-            fnSetWantedLevel(wantedObj, 0);
-        }
-    }
-}
-
-void TriggerSkipMission() {
-    // Mencoba memanggil fungsi internal Mission Skip / Pass Current Mission pada CTheScripts / CStats
-    if (fnSkipMission) {
-        fnSkipMission();
-        logger->Info("Skip Mission triggered!");
-    } else {
-        // Fallback: cari simbol CTheScripts::PassCurrentMission atau CCheat terkait misi
-        PassMission_t altSkip = ResolveGameSym<PassMission_t>("_ZN11CTheScripts18PassCurrentMissionEv");
-        if (!altSkip) altSkip = ResolveGameSym<PassMission_t>("_ZN6CCheat16PassMissionCheatEv");
-        if (altSkip) {
-            altSkip();
-            logger->Info("Alternative Skip Mission triggered!");
-        } else {
-            logger->Error("Simbol Skip Mission tidak ditemukan di build ini.");
-        }
-    }
-}
-
-// ==========================================
-// 3. HOOK RENDER OPENGL (eglSwapBuffers)
-// ==========================================
-static bool g_ImGuiInitialized = false;
 
 DECL_HOOK(EGLBoolean, eglSwapBuffers, EGLDisplay dpy, EGLSurface surface) {
     if (!g_ImGuiInitialized) {
@@ -175,7 +166,7 @@ DECL_HOOK(EGLBoolean, eglSwapBuffers, EGLDisplay dpy, EGLSurface surface) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui::NewFrame();
 
-        // Tombol Floating Buka/Tutup Menu
+        // Tombol Floating Buka/Tutup Menu di Pojok Kiri Atas
         ImGui::SetNextWindowPos(ImVec2(30, 30), ImGuiCond_FirstUseEver);
         ImGui::Begin("##ToggleBtn", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoBackground);
         if (ImGui::Button(g_MenuOpen ? " [ TUTUP MENU ] " : " [ MOD MENU ] ")) {
@@ -183,55 +174,68 @@ DECL_HOOK(EGLBoolean, eglSwapBuffers, EGLDisplay dpy, EGLSurface surface) {
         }
         ImGui::End();
 
-        // Jendela Utama Mod Menu (Tab Lengkap)
+        // Jendela Utama Mod Menu
         if (g_MenuOpen) {
             ImGui::SetNextWindowPos(ImVec2(30, 120), ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize(ImVec2(660, 640), ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSize(ImVec2(660, 620), ImGuiCond_FirstUseEver);
             if (ImGui::Begin("GTA SA v2.11 - FallDebug Menu", &g_MenuOpen)) {
                 if (ImGui::BeginTabBar("MainTabs")) {
-                    
+
                     // TAB 1: PLAYER & MISI
                     if (ImGui::BeginTabItem("Player & Misi")) {
                         ImGui::Checkbox("God Mode (Kebal)", &g_GodMode);
                         ImGui::Checkbox("Never Wanted (Anti Polisi)", &g_NeverWanted);
 
-                        if (ImGui::Button("Full Darah + Armor + $250k (HESOYAM)", ImVec2(-1, 60))) {
+                        if (ImGui::Button("HESOYAM (Darah + Armor + $250k)", ImVec2(-1, 65))) {
                             if (fnHealthArmorMoneyCheat) fnHealthArmorMoneyCheat();
                         }
-                        if (ImGui::Button("SKIP MISI SEKARANG (Auto Lulus)", ImVec2(-1, 60))) {
-                            TriggerSkipMission();
+
+                        ImGui::Spacing();
+                        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "MISI & BINTANG POLISI");
+                        ImGui::Separator();
+
+                        if (ImGui::Button("SKIP MISI (Mission Passed)", ImVec2(-1, 65))) {
+                            if (fnPassMissionCheat) {
+                                fnPassMissionCheat();
+                            } else {
+                                uint8_t* passFlag = ResolveGameSym<uint8_t*>("_ZN11CTheScripts18bMissionPassedFlagE");
+                                if (passFlag) *passFlag = 1;
+                            }
                         }
-                        if (ImGui::Button("Tambah 2 Bintang Polisi", ImVec2(-1, 55))) {
-                            if (fnWantedUpCheat) fnWantedUpCheat();
+
+                        if (ImGui::Button("+2 Bintang Polisi", ImVec2(300, 60))) {
+                            if (fnWantedLevelUpCheat) fnWantedLevelUpCheat();
                         }
-                        if (ImGui::Button("Hapus Bintang Polisi", ImVec2(-1, 55))) {
-                            if (fnWantedDownCheat) fnWantedDownCheat();
+                        ImGui::SameLine();
+                        if (ImGui::Button("Hapus Semua Bintang", ImVec2(-1, 60))) {
+                            if (fnWantedLevelDownCheat) fnWantedLevelDownCheat();
                         }
+
                         ImGui::EndTabItem();
                     }
 
-                    // TAB 2: SPAWN SENJATA
+                    // TAB 2: SENJATA
                     if (ImGui::BeginTabItem("Senjata")) {
-                        ImGui::Text("Pilih Paket Senjata Bawaan:");
-                        if (ImGui::Button("Paket Senjata 1 (Preman / Thug)", ImVec2(-1, 60))) {
+                        ImGui::Checkbox("Infinite Ammo (Peluru Tak Terbatas)", &g_InfiniteAmmo);
+                        ImGui::Separator();
+
+                        if (ImGui::Button("Paket Senjata 1 (Thug)", ImVec2(-1, 60))) {
                             if (fnWeaponCheat1) fnWeaponCheat1();
                         }
-                        if (ImGui::Button("Paket Senjata 2 (Profesional / Hitman)", ImVec2(-1, 60))) {
+                        if (ImGui::Button("Paket Senjata 2 (Pro)", ImVec2(-1, 60))) {
                             if (fnWeaponCheat2) fnWeaponCheat2();
                         }
-                        if (ImGui::Button("Paket Senjata 3 (Nutter / Berat)", ImVec2(-1, 60))) {
+                        if (ImGui::Button("Paket Senjata 3 (Nutter)", ImVec2(-1, 60))) {
                             if (fnWeaponCheat3) fnWeaponCheat3();
                         }
-                        if (ImGui::Button("Peluru Tak Terbatas (Infinite Ammo)", ImVec2(-1, 60))) {
-                            if (fnInfiniteAmmoCheat) fnInfiniteAmmoCheat();
-                        }
-                        if (ImGui::Button("Spawn Parasut", ImVec2(-1, 55))) {
+                        if (ImGui::Button("Spawn Parasut", ImVec2(-1, 60))) {
                             if (fnParachuteCheat) fnParachuteCheat();
                         }
+
                         ImGui::EndTabItem();
                     }
 
-                    // TAB 3: SPAWN KENDARAAN
+                    // TAB 3: KENDARAAN
                     if (ImGui::BeginTabItem("Kendaraan")) {
                         if (ImGui::BeginCombo("Pilih Kendaraan", g_Vehicles[g_SelectedVehIndex].name)) {
                             for (int i = 0; i < IM_ARRAYSIZE(g_Vehicles); i++) {
@@ -243,43 +247,43 @@ DECL_HOOK(EGLBoolean, eglSwapBuffers, EGLDisplay dpy, EGLSurface surface) {
                             }
                             ImGui::EndCombo();
                         }
+
                         if (ImGui::Button("SPAWN KENDARAAN", ImVec2(-1, 65))) {
-                            int id = g_Vehicles[g_SelectedVehIndex].id;
-                            if (id == -1 && fnJetpackCheat) {
-                                fnJetpackCheat();
-                            } else if (id > 0 && fnVehicleCheat) {
-                                fnVehicleCheat(id);
-                            }
+                            if (fnVehicleCheat) fnVehicleCheat(g_Vehicles[g_SelectedVehIndex].id);
                         }
-                        if (ImGui::Button("Ledakkan Semua Mobil Sekitar", ImVec2(-1, 55))) {
+                        if (ImGui::Button("Spawn Jetpack", ImVec2(-1, 60))) {
+                            if (fnJetpackCheat) fnJetpackCheat();
+                        }
+                        if (ImGui::Button("Ledakkan Semua Mobil (CPKTNWT)", ImVec2(-1, 60))) {
                             if (fnBlowUpCarsCheat) fnBlowUpCarsCheat();
                         }
+
                         ImGui::EndTabItem();
                     }
 
-                    // TAB 4: CHEAT BAWAAN (DUNIA & FISIK)
-                    if (ImGui::BeginTabItem("Cheat Bawaan")) {
-                        if (ImGui::Button("Otot Maksimal (Buff Me Up)", ImVec2(-1, 55))) {
+                    // TAB 4: CHEAT BAWAAN & DUNIA
+                    if (ImGui::BeginTabItem("Cheat Dunia")) {
+                        if (ImGui::Button("Otot Maksimal (BUFFMEUP)", ImVec2(-1, 58))) {
                             if (fnMuscleCheat) fnMuscleCheat();
                         }
-                        if (ImGui::Button("Badan Gemuk Maksimal", ImVec2(-1, 55))) {
+                        if (ImGui::Button("Gemuk Maksimal (BTCDBCB)", ImVec2(-1, 58))) {
                             if (fnFatCheat) fnFatCheat();
                         }
-                        if (ImGui::Button("Badan Kurus (Skinny)", ImVec2(-1, 55))) {
+                        if (ImGui::Button("Kurus (KVGYZQK)", ImVec2(-1, 58))) {
                             if (fnSkinnyCheat) fnSkinnyCheat();
                         }
-                        if (ImGui::Button("Cuaca Cerah (Sunny)", ImVec2(-1, 55))) {
+                        ImGui::Separator();
+                        if (ImGui::Button("Cuaca Cerah", ImVec2(300, 58))) {
                             if (fnSunnyWeatherCheat) fnSunnyWeatherCheat();
                         }
-                        if (ImGui::Button("Cuaca Hujan Badai (Storm)", ImVec2(-1, 55))) {
+                        ImGui::SameLine();
+                        if (ImGui::Button("Cuaca Hujan Badai", ImVec2(-1, 58))) {
                             if (fnRainyWeatherCheat) fnRainyWeatherCheat();
                         }
-                        if (ImGui::Button("Kunci Jam Tengah Malam (00:00)", ImVec2(-1, 55))) {
+                        if (ImGui::Button("Kunci Jam Tengah Malam (00:00)", ImVec2(-1, 58))) {
                             if (fnMidnightCheat) fnMidnightCheat();
                         }
-                        if (ImGui::Button("Bunuh Diri (Respawn RS)", ImVec2(-1, 55))) {
-                            if (fnSuicideCheat) fnSuicideCheat();
-                        }
+
                         ImGui::EndTabItem();
                     }
 
@@ -296,8 +300,10 @@ DECL_HOOK(EGLBoolean, eglSwapBuffers, EGLDisplay dpy, EGLSurface surface) {
     return eglSwapBuffers(dpy, surface);
 }
 
+} // namespace Hooks
+
 // ==========================================
-// 4. ENTRY POINT AML (ON_MOD_LOAD)
+// ENTRY POINT AML (ON_MOD_LOAD)
 // ==========================================
 ON_MOD_PRELOAD() {
     logger->SetTag("FallMenu");
@@ -321,34 +327,34 @@ ON_MOD_LOAD() {
     fnWeaponCheat1          = ResolveGameSym<CheatFunc_t>("_ZN6CCheat12WeaponCheat1Ev");
     fnWeaponCheat2          = ResolveGameSym<CheatFunc_t>("_ZN6CCheat12WeaponCheat2Ev");
     fnWeaponCheat3          = ResolveGameSym<CheatFunc_t>("_ZN6CCheat12WeaponCheat3Ev");
-    fnInfiniteAmmoCheat     = ResolveGameSym<CheatFunc_t>("_ZN6CCheat17InfiniteAmmoCheatEv");
-    fnJetpackCheat          = ResolveGameSym<CheatFunc_t>("_ZN6CCheat12JetpackCheatEv");
     fnParachuteCheat        = ResolveGameSym<CheatFunc_t>("_ZN6CCheat14ParachuteCheatEv");
-    fnSuicideCheat          = ResolveGameSym<CheatFunc_t>("_ZN6CCheat12SuicideCheatEv");
+    fnJetpackCheat          = ResolveGameSym<CheatFunc_t>("_ZN6CCheat12JetpackCheatEv");
     fnBlowUpCarsCheat       = ResolveGameSym<CheatFunc_t>("_ZN6CCheat15BlowUpCarsCheatEv");
-    fnMidnightCheat         = ResolveGameSym<CheatFunc_t>("_ZN6CCheat13MidnightCheatEv");
-    fnSunnyWeatherCheat     = ResolveGameSym<CheatFunc_t>("_ZN6CCheat17SunnyWeatherCheatEv");
-    fnRainyWeatherCheat     = ResolveGameSym<CheatFunc_t>("_ZN6CCheat17RainyWeatherCheatEv");
     fnMuscleCheat           = ResolveGameSym<CheatFunc_t>("_ZN6CCheat11MuscleCheatEv");
     fnFatCheat              = ResolveGameSym<CheatFunc_t>("_ZN6CCheat8FatCheatEv");
     fnSkinnyCheat           = ResolveGameSym<CheatFunc_t>("_ZN6CCheat11SkinnyCheatEv");
-    fnWantedUpCheat         = ResolveGameSym<CheatFunc_t>("_ZN6CCheat13WantedUpCheatEv");
-    fnWantedDownCheat       = ResolveGameSym<CheatFunc_t>("_ZN6CCheat15WantedDownCheatEv");
+    fnMidnightCheat         = ResolveGameSym<CheatFunc_t>("_ZN6CCheat13MidnightCheatEv");
+    fnSunnyWeatherCheat     = ResolveGameSym<CheatFunc_t>("_ZN6CCheat17SunnyWeatherCheatEv");
+    fnRainyWeatherCheat     = ResolveGameSym<CheatFunc_t>("_ZN6CCheat17RainyWeatherCheatEv");
+    fnWantedLevelUpCheat    = ResolveGameSym<CheatFunc_t>("_ZN6CCheat18WantedLevelUpCheatEv");
+    fnWantedLevelDownCheat  = ResolveGameSym<CheatFunc_t>("_ZN6CCheat20WantedLevelDownCheatEv");
+    fnPassMissionCheat      = ResolveGameSym<CheatFunc_t>("_ZN6CCheat16PassMissionCheatEv");
     fnVehicleCheat          = ResolveGameSym<VehicleCheat_t>("_ZN6CCheat12VehicleCheatEi");
     fnSetWantedLevel        = ResolveGameSym<SetWantedLevel_t>("_ZN7CWanted14SetWantedLevelEi");
-    fnSkipMission           = ResolveGameSym<PassMission_t>("_ZN11CTheScripts18PassCurrentMissionEv");
 
+    // Hook eglSwapBuffers untuk Render UI
     void* hEGL = dlopen("libEGL.so", RTLD_LAZY);
     if (hEGL) {
         void* pSwap = dlsym(hEGL, "eglSwapBuffers");
-        if (pSwap) HOOK(eglSwapBuffers, pSwap);
+        if (pSwap) HOOK(Hooks::eglSwapBuffers, pSwap);
     }
 
+    // Hook AInputQueue_getEvent untuk Input Sentuh ImGui
     void* hAndroid = dlopen("libandroid.so", RTLD_LAZY);
     if (hAndroid) {
         void* pGetEvent = dlsym(hAndroid, "AInputQueue_getEvent");
-        if (pGetEvent) HOOK(AInputQueue_getEvent, pGetEvent);
+        if (pGetEvent) HOOK(Hooks::AInputQueue_getEvent, pGetEvent);
     }
 
-    logger->Info("FallDebug Mod Menu v1.1 (Full Cheats + Skip Mission) berhasil dimuat!");
+    logger->Info("FallDebug Mod Menu v1.0 berhasil dimuat!");
 }

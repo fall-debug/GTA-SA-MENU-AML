@@ -1,0 +1,46 @@
+name: Build GTASA AML Mod Menu (ARM64)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Checkout AML SDK
+        uses: actions/checkout@v4
+        with:
+          repository: AndroidModLoader/AML_Template_Makefile
+          path: aml_sdk
+
+      - name: Checkout Dear ImGui
+        uses: actions/checkout@v4
+        with:
+          repository: ocornut/imgui
+          path: imgui_src
+
+      - name: Arrange Files
+        run: |
+          mkdir -p jni/imgui
+          cp Application*.mk jni/Application.mk
+          cp Android*.mk jni/Android.mk
+          cp main*.cpp jni/main.cpp
+          cp -r aml_sdk/mod jni/mod
+          cp imgui_src/*.h imgui_src/*.cpp jni/imgui/
+          cp imgui_src/backends/imgui_impl_opengl3.h imgui_src/backends/imgui_impl_opengl3.cpp jni/imgui/
+
+      - name: Build .so with Android NDK
+        run: |
+          $ANDROID_NDK_LATEST_HOME/ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
+
+      - name: Upload libFallMenu.so Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libFallMenu-arm64
+          path: libs/arm64-v8a/libFallMenu.so
+
